@@ -1,0 +1,10 @@
+#!/bin/sh
+for d in /sys/bus/platform/drivers/ufshcd-qcom/*.ufshc*; do
+  for k in clkgate_enable clkscale_enable auto_hibern8 rpm_lvl spm_lvl; do
+    [ -e "$d/$k" ] && echo 0 > "$d/$k"
+  done
+done
+for p in /sys/class/scsi_device/*/device/power/control /sys/bus/platform/drivers/ufshcd-qcom/*.ufshc*/power/control; do
+  [ -e "$p" ] && echo on > "$p"
+done
+exit 0

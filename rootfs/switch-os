@@ -1,0 +1,23 @@
+#!/bin/sh
+# switch-os: choose which OS the TurboX SDA845 box boots next.
+#   switch-os fnos | debian | status
+# boot_a holds U-Boot; it reads tb_os=<os> from /bootsel.txt on the "tbboot"
+# partition and boots that OS's /boot/extlinux/extlinux.conf (falls back to the other).
+set -eu
+SEL=$(readlink -f /dev/disk/by-partlabel/tbboot)
+die() { echo "switch-os: $*" >&2; exit 1; }
+mnt=$(findmnt -nro TARGET -S "$SEL" | head -n1 || true)
+if [ -z "$mnt" ]; then
+	mnt=$(mktemp -d); mount "$SEL" "$mnt"
+	trap 'umount "$mnt"; rmdir "$mnt"' EXIT
+fi
+case "${1:-status}" in
+status) echo "next boot -> $(sed -n 's/^tb_os=//p' "$mnt/bootsel.txt")"; exit 0 ;;
+fnos|debian) ;;
+*) echo "usage: switch-os fnos|debian|status"; exit 1 ;;
+esac
+[ "$(id -u)" = 0 ] || die "run as root"
+printf 'tb_os=%s\n' "$1" > "$mnt/bootsel.txt.new"
+mv "$mnt/bootsel.txt.new" "$mnt/bootsel.txt"
+sync
+echo "next boot -> $1. Reboot to switch."

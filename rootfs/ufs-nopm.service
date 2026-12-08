@@ -1,0 +1,10 @@
+[Unit]
+Description=Keep UFS out of runtime PM (mainline only)
+ConditionKernelVersion=>=6
+DefaultDependencies=no
+After=local-fs.target
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/ufs-nopm
+[Install]
+WantedBy=multi-user.target

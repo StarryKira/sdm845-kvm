@@ -1,0 +1,186 @@
+diff --git a/arch/arm/mach-snapdragon/board.c b/arch/arm/mach-snapdragon/board.c
+index d1003153..6f3f1fe2 100644
+--- a/arch/arm/mach-snapdragon/board.c
++++ b/arch/arm/mach-snapdragon/board.c
+@@ -455,7 +455,7 @@ int board_late_init(void)
+ 
+ 	qcom_show_boot_context();
+ 
+-	if (IS_ENABLED(CONFIG_SCSI)) {
++	if (0 && IS_ENABLED(CONFIG_SCSI)) { /* turbox: no early scsi scan, bootcmd does it */
+ 		/* Scan for SCSI devices */
+ 		ret = scsi_scan_new(false);
+ 		if (ret)
+@@ -463,7 +463,7 @@ int board_late_init(void)
+ 	}
+ 
+ 	/* Configure the dfu_string for capsule updates */
+-	qcom_configure_capsule_updates();
++	/* turbox: no capsule updates (would probe UFS before bootcmd) */
+ 
+ 	return 0;
+ }
+diff --git a/board/qualcomm/turbox/turbox.config b/board/qualcomm/turbox/turbox.config
+new file mode 100644
+index 00000000..6d807545
+--- /dev/null
++++ b/board/qualcomm/turbox/turbox.config
+@@ -0,0 +1,34 @@
++CONFIG_ENV_DEFAULT_ENV_TEXT_FILE="board/qualcomm/turbox/turbox.env"
++CONFIG_BOOTDELAY=2
++CONFIG_FS_BTRFS=y
++CONFIG_CMD_BTRFS=y
++CONFIG_ZSTD=y
++CONFIG_CMD_EXT4=y
++CONFIG_CMD_FS_GENERIC=y
++CONFIG_CMD_PART=y
++CONFIG_CMD_PXE=y
++CONFIG_CMD_SYSBOOT=y
++CONFIG_CMD_BOOTI=y
++CONFIG_CMD_SCSI=y
++CONFIG_PARTITION_TYPE_GUID=y
++CONFIG_PARTITION_UUIDS=y
++CONFIG_CMD_SETEXPR=y
++CONFIG_CMD_SLEEP=y
++CONFIG_TOOLS_MKEFICAPSULE=n
++CONFIG_EXT4_WRITE=y
++CONFIG_CMD_EXT4_WRITE=y
++CONFIG_CONSOLE_RECORD=y
++CONFIG_CONSOLE_RECORD_OUT_SIZE=0x100000
++CONFIG_VIDEO=n
++CONFIG_EFI_CAPSULE_ON_DISK=n
++CONFIG_EFI_RUNTIME_UPDATE_CAPSULE=n
++CONFIG_EFI_CAPSULE_FIRMWARE_RAW=n
++CONFIG_REQUIRE_SERIAL_CONSOLE=y
++CONFIG_MSM_SERIAL=y
++CONFIG_MSM_GENI_SERIAL=y
++CONFIG_REQUIRE_SERIAL_CONSOLE=y
++CONFIG_MSM_SERIAL=y
++CONFIG_MSM_GENI_SERIAL=y
++CONFIG_LED=n
++CONFIG_LED_GPIO=n
++CONFIG_CMD_LED=n
+diff --git a/board/qualcomm/turbox/turbox.env b/board/qualcomm/turbox/turbox.env
+new file mode 100644
+index 00000000..5e8fae9b
+--- /dev/null
++++ b/board/qualcomm/turbox/turbox.env
+@@ -0,0 +1,9 @@
++stdin=serial
++stdout=serial
++stderr=serial
++tb_os=debian
++tb_find=tb_dev=; for d in 0 1 2 3 4 5 6 7; do if test -z "${tb_dev}" && part number scsi ${d} rootfs tb_p_debian; then setenv tb_dev ${d}; part number scsi ${d} fnos_root tb_p_fnos; part number scsi ${d} tbboot tb_p_sel; fi; done
++tb_sel=if test -n "${tb_p_sel}" && load scsi ${tb_dev}:${tb_p_sel} ${scriptaddr} /bootsel.txt; then env import -t ${scriptaddr} ${filesize} tb_os; fi
++tb_try=setenv tb_p; if test "${tb_try_os}" = fnos; then setenv tb_p ${tb_p_fnos}; else setenv tb_p ${tb_p_debian}; fi; if test -n "${tb_dev}" && test -n "${tb_p}"; then echo "turbox: booting ${tb_try_os} (scsi ${tb_dev}:${tb_p})"; setenv fdt_addr ${fdtcontroladdr}; sysboot scsi ${tb_dev}:${tb_p} any ${pxefile_addr_r} /boot/extlinux/extlinux.conf; fi
++tb_auto=ufs init; scsi scan; run tb_find; echo "turbox: dev=${tb_dev} debian=${tb_p_debian} fnos=${tb_p_fnos} sel=${tb_p_sel}"; run tb_sel; echo "turbox: selected ${tb_os}"; setenv tb_try_os ${tb_os}; run tb_try; if test "${tb_os}" = fnos; then setenv tb_try_os debian; else setenv tb_try_os fnos; fi; echo "turbox: ${tb_os} failed, trying ${tb_try_os}"; run tb_try; echo "turbox: nothing bootable, staying at prompt"
++bootcmd=run tb_auto
+diff --git a/cmd/Makefile b/cmd/Makefile
+index 7c3db81e..e992f1f7 100644
+--- a/cmd/Makefile
++++ b/cmd/Makefile
+@@ -302,3 +302,4 @@ $(obj)/license_data_size.h: $(srctree)/Licenses/gpl-2.0.txt FORCE
+ 	$(call filechk,data_size)
+ 
+ CFLAGS_ethsw.o := -Wno-enum-conversion
++obj-y += tbdump.o
+diff --git a/cmd/tbdump.c b/cmd/tbdump.c
+new file mode 100644
+index 00000000..46179d70
+--- /dev/null
++++ b/cmd/tbdump.c
+@@ -0,0 +1,80 @@
++// SPDX-License-Identifier: GPL-2.0+
++/*
++ * turbox debug helpers
++ *   tbdump on       start console recording
++ *   tbdump regs     print EL / EL2 state
++ *   tbdump <addr>   move recorded console text to <addr> ("TBLOG000", len, text); sets filesize
++ *   tbfind <var>    scan 0x80000000-0xa0000000 (2 KiB steps) for the turbox rescue FIT
++ */
++#include <command.h>
++#include <console.h>
++#include <cpu_func.h>
++#include <env.h>
++#include <membuf.h>
++#include <mapmem.h>
++#include <string.h>
++#include <vsprintf.h>
++#include <linux/libfdt.h>
++#include <asm/global_data.h>
++DECLARE_GLOBAL_DATA_PTR;
++
++static int do_tbdump(struct cmd_tbl *cmdtp, int flag, int argc, char *const argv[])
++{
++	char *buf;
++	int n;
++
++	if (argc < 2)
++		return CMD_RET_USAGE;
++	if (!strcmp(argv[1], "on")) {
++		console_record_reset_enable();
++		return 0;
++	}
++	if (!strcmp(argv[1], "regs")) {
++		u64 el, v;
++
++		asm volatile("mrs %0, CurrentEL" : "=r"(el));
++		printf("tb: CurrentEL=%llu\n", el >> 2);
++		if ((el >> 2) == 2) {
++			asm volatile("mrs %0, hcr_el2" : "=r"(v));
++			printf("tb: HCR_EL2=%#llx\n", v);
++			asm volatile("mrs %0, sctlr_el2" : "=r"(v));
++			printf("tb: SCTLR_EL2=%#llx\n", v);
++		}
++		printf("tb: fdt_blob=%p relocaddr=%#lx ram_base=%#llx ram_size=%#llx\n",
++		       gd->fdt_blob, gd->relocaddr, (u64)gd->ram_base, (u64)gd->ram_size);
++		return 0;
++	}
++	buf = map_sysmem(hextoul(argv[1], NULL), 0);
++	memcpy(buf, "TBLOG000", 8);
++	n = membuf_get((struct membuf *)&gd->console_out, buf + 16, 0xff000);
++	*(unsigned int *)(buf + 8) = n;
++	*(unsigned int *)(buf + 12) = 0;
++	flush_dcache_range((ulong)buf, (ulong)buf + 16 + n);
++	env_set_hex("filesize", 16 + n);
++	return 0;
++}
++U_BOOT_CMD(tbdump, 2, 0, do_tbdump, "turbox console dump", "on | regs | <addr>");
++
++static int do_tbfind(struct cmd_tbl *cmdtp, int flag, int argc, char *const argv[])
++{
++	ulong a;
++
++	if (argc < 2)
++		return CMD_RET_USAGE;
++	for (a = 0x80000000; a < 0xa0000000; a += 0x800) {
++		const void *f = map_sysmem(a, 0);
++		const char *d;
++
++		if (fdt_magic(f) != FDT_MAGIC || fdt_check_header(f))
++			continue;
++		d = fdt_getprop(f, 0, "description", NULL);
++		if (!d || strncmp(d, "turbox rescue", 13))
++			continue;
++		printf("tbfind: rescue FIT at %#lx\n", a);
++		env_set_hex(argv[1], a);
++		return 0;
++	}
++	printf("tbfind: rescue FIT not found\n");
++	return 1;
++}
++U_BOOT_CMD(tbfind, 2, 0, do_tbfind, "find turbox rescue FIT", "<envvar>");
+diff --git a/drivers/iommu/qcom-hyp-smmu.c b/drivers/iommu/qcom-hyp-smmu.c
+index 5b37c21f..9ba679df 100644
+--- a/drivers/iommu/qcom-hyp-smmu.c
++++ b/drivers/iommu/qcom-hyp-smmu.c
+@@ -354,7 +354,8 @@ static int qcom_smmu_probe(struct udevice *dev)
+ 	priv->base = dev_read_addr(dev);
+ 	INIT_LIST_HEAD(&priv->devices);
+ 
+-	priv->disable = current_el() > 1;
++	/* turbox: QHEE initialised the SMMU and was then evicted by el2shim; keep mapping streams at EL2 */
++	priv->disable = false;
+ 
+ 	/* Read SMMU config */
+ 	val = gr0_readl(priv, ARM_SMMU_GR0_ID0);

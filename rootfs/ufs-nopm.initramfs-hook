@@ -1,0 +1,17 @@
+#!/bin/sh
+PREREQ=""
+prereqs() { echo "$PREREQ"; }
+case $1 in prereqs) prereqs; exit 0;; esac
+i=0
+while [ $i -lt 50 ]; do
+  d=$(ls -d /sys/bus/platform/drivers/ufshcd-qcom/*.ufshc* 2>/dev/null | head -1)
+  [ -n "$d" ] && [ -e "$d/clkgate_enable" ] && break
+  sleep 0.2; i=$((i+1))
+done
+if [ -n "$d" ]; then
+  for k in clkgate_enable clkscale_enable auto_hibern8 rpm_lvl spm_lvl; do
+    [ -e "$d/$k" ] && echo 0 > "$d/$k" 2>/dev/null
+  done
+  echo "ufs-nopm: applied on $d" > /dev/kmsg
+fi
+exit 0

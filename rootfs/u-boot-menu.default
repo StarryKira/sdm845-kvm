@@ -1,0 +1,11 @@
+# TurboX SDA845: U-Boot (boot_a) -> this extlinux.conf. No fdt line on purpose:
+# U-Boot hands the kernel the ABL-fixed, EL2-patched DTB from boot_a.
+U_BOOT_UPDATE="true"
+U_BOOT_ALTERNATIVES="default"
+U_BOOT_DEFAULT="l0"
+U_BOOT_PROMPT="1"
+U_BOOT_TIMEOUT="10"
+U_BOOT_MENU_LABEL="Debian"
+U_BOOT_ROOT="root=PARTUUID=7c501688-27a2-279d-7c76-3ababba13ff5"
+U_BOOT_PARAMETERS="rw rootwait console=tty0 console=ttyMSM0,115200n8 clk_ignore_unused pd_ignore_unused panic=10 loglevel=7 printk.devkmsg=on"
+U_BOOT_FDT_DIR="/nonexistent-dtb-"
